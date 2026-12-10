@@ -454,13 +454,6 @@
     .ing-editor-row input.unit-in { width: 85px; }
     .ing-editor-row input.name-in { flex: 1; min-width: 180px; }
 
-    .saved-drawer {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      align-items: center;
-    }
-
     .toast {
       position: fixed;
       bottom: 20px;
@@ -661,8 +654,8 @@ Steps:
         steps: []
       },
       scale: 1,
-      theme: 'bw',       // 'bw' | 'color'
-      orientation: 'landscape', // 'landscape' | 'portrait'
+      theme: 'bw',
+      orientation: 'landscape',
       activeTab: 'steps'
     };
 
@@ -684,13 +677,10 @@ Steps:
     function parseAmount(str) {
       if (!str) return null;
       const s = str.trim().replace(',', '.');
-      // Mixed fraction e.g. "1 1/2"
       const mixed = s.match(/^(\d+)\s+(\d+)\/(\d+)$/);
       if (mixed) return parseInt(mixed[1], 10) + parseInt(mixed[2], 10) / parseInt(mixed[3], 10);
-      // Simple fraction e.g. "1/2"
       const frac = s.match(/^(\d+)\/(\d+)$/);
       if (frac) return parseInt(frac[1], 10) / parseInt(frac[2], 10);
-      // Decimal / int
       const num = parseFloat(s);
       return Number.isFinite(num) ? num : null;
     }
@@ -724,7 +714,46 @@ Steps:
       'slices', 'slice', 'stalks', 'stalk', 'sprigs', 'sprig', 'stk'
     ];
     const UNIT_REGEX = new RegExp(`^(${UNITS.join('|')})\\b\\.?`, 'i');
-    const PREP_VERBS = /^(preheat|heat oven|grease|line\s|oil\s|butter\s+the|prep:|prepare\s+(a|the)\s+(pan|tin|mould|mold|tray)|set\s+oven)/i;
+    const PREP_VERBS = /^(preheat|heat\s+(a|the)?\s*.*(oven|pan|skillet|pot|wok|griddle|saucepan)|grease|line\s|oil\s|butter\s+the|prep:|prepare\s+(a|the)\s+(pan|tin|mould|mold|tray)|set\s+oven|bring\s+.*water\s+to\s+a\s+boil)/i;
+
+    // Generic descriptor words that should NOT match an ingredient on their own
+    const GENERIC_WORDS = new Set([
+      'powder', 'dried', 'fresh', 'ground', 'crushed', 'chopped', 'minced', 'sliced',
+      'grated', 'melted', 'softened', 'warm', 'cold', 'hot', 'fine', 'coarse',
+      'large', 'small', 'medium', 'whole', 'seeds', 'seed', 'oil', 'water', 'extract',
+      'sheets', 'sheet', 'pods', 'pod', 'room', 'temperature', 'ripe', 'smoked',
+      'black', 'white', 'red', 'green', 'sweet', 'unsalted', 'salted', 'raw', 'cooked'
+    ]);
+
+    function escapeRegex(s) {
+      return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+
+    function ingredientMatchesText(ing, lowerText) {
+      // Strip parenthetical notes like "(2 sheets)" or ", softened"
+      const baseName = ing.name
+        .toLowerCase()
+        .replace(/\([^)]*\)/g, '')
+        .replace(/,.*$/, '')
+        .trim();
+      if (!baseName) return false;
+
+      // 1. Exact phrase match (e.g., "garlic powder", "dried kombu", "msg")
+      const phraseRe = new RegExp(`\\b${escapeRegex(baseName)}\\b`, 'i');
+      if (phraseRe.test(lowerText)) return true;
+
+      // 2. Match without leading/trailing generic adjectives (e.g., "crushed black pepper" -> "black pepper")
+      const tokens = baseName.replace(/[^a-zäöüß0-9\s]/g, '').split(/\s+/).filter(Boolean);
+      const distinctive = tokens.filter(t => t.length > 2 && !GENERIC_WORDS.has(t));
+
+      // If ingredient is e.g. "garlic powder", distinctive = ["garlic"]. Require ALL distinctive words to appear as whole words.
+      if (distinctive.length > 0) {
+        return distinctive.every(w => new RegExp(`\\b${escapeRegex(w)}\\b`, 'i').test(lowerText));
+      }
+
+      // Fallback for single-word ingredients like "salt" or "msg"
+      return tokens.length > 0 && tokens.every(w => new RegExp(`\\b${escapeRegex(w)}\\b`, 'i').test(lowerText));
+    }
 
     function parseIngredientFragment(raw) {
       let s = raw.trim().replace(/^and\s+/i, '').replace(/^the\s+/i, '').replace(/[.,;]+$/, '').trim();
@@ -743,7 +772,7 @@ Steps:
         };
       }
 
-      // Standard leading number: "500 g cream cheese", "1/2 tsp salt", "2 eggs"
+      // Standard leading number: "60 g dried kombu", "1/2 tsp salt", "2 eggs"
       const lead = s.match(/^(\d+\s+\d+\/\d+|\d+\/\d+|\d+(?:[.,]\d+)?)\s*(.*)$/);
       if (lead) {
         const amountText = lead[1].trim();
@@ -762,7 +791,6 @@ Steps:
     }
 
     function splitIngredientList(text) {
-      // Split by commas and ", and " / " and " when followed by a quantity
       const parts = [];
       let current = '';
       let depth = 0;
@@ -781,7 +809,6 @@ Steps:
 
       const expanded = [];
       for (const p of parts) {
-        // Split "X and 2 tbsp Y" only if after "and" there's a number
         const sub = p.split(/\s+and\s+(?=(?:the\s+)?(?:seeds\s+of\s+|zest\s+and\s+juice\s+of\s+)?\d)/i);
         for (const item of sub) {
           if (item.trim()) expanded.push(item.trim());
@@ -795,59 +822,97 @@ Steps:
       const prepRows = [];
       const ingredients = [];
       const steps = [];
+      let detectedTitle = titleHint || '';
 
-      // Check if traditional "Ingredients:" + "Steps/Instructions:" format
       const ingHeaderIdx = lines.findIndex(l => /^ingredients\s*:?$/i.test(l));
       const stepHeaderIdx = lines.findIndex(l => /^(steps|instructions|method|directions|preparation)\s*:?$/i.test(l));
 
       if (ingHeaderIdx !== -1 && stepHeaderIdx !== -1 && stepHeaderIdx > ingHeaderIdx) {
-        // Lines before Ingredients might be prep rows
+        // Lines before Ingredients: prep rows or title
         for (let i = 0; i < ingHeaderIdx; i++) {
           if (PREP_VERBS.test(lines[i])) {
             prepRows.push({ id: uid(), text: lines[i].replace(/^prep:\s*/i, '') });
+          } else if (!detectedTitle && lines[i].length < 80) {
+            detectedTitle = lines[i];
           }
         }
-        // Parse ingredients
+
+        // Parse ingredients (only strip bullets or "1. ", NEVER bare leading numbers!)
         for (let i = ingHeaderIdx + 1; i < stepHeaderIdx; i++) {
-          const clean = lines[i].replace(/^[-*•\d.)]+\s*/, '');
+          const clean = lines[i].replace(/^[-*•]\s*/, '').replace(/^\d+[.)]\s+/, '');
           const ing = parseIngredientFragment(clean);
           if (ing) ingredients.push(ing);
         }
+
         // Parse steps
         const usedIngIds = new Set();
         for (let i = stepHeaderIdx + 1; i < lines.length; i++) {
           const line = lines[i].replace(/^\d+[.)]\s*/, '').replace(/^[-*•]\s*/, '').trim();
           if (!line) continue;
-          if (PREP_VERBS.test(line)) {
-            prepRows.push({ id: uid(), text: line.replace(/^prep:\s*/i, '') });
-            continue;
-          }
+
           const optional = /^\(?\s*optional\s*\)?:?\s*/i.test(line);
-          const cleanLine = line.replace(/^\(?\s*optional\s*\)?:?\s*/i, '');
+          const cleanLine = line.replace(/^\(?\s*optional\s*\)?:?\s*/i, '').replace(/\.$/, '').trim();
           const lower = cleanLine.toLowerCase();
 
-          // Match ingredients mentioned in this step
-          const matchedIds = [];
-          for (const ing of ingredients) {
-            const words = ing.name.toLowerCase().replace(/[^a-zäöüß0-9\s]/g, '').split(/\s+/).filter(w => w.length > 2);
-            if (words.some(w => lower.includes(w))) {
-              if (!usedIngIds.has(ing.id)) {
-                matchedIds.push(ing.id);
-                usedIngIds.add(ing.id);
-              }
-            }
+          // Find all ingredients mentioned in this step
+          const mentionedIds = ingredients.filter(ing => ingredientMatchesText(ing, lower)).map(ing => ing.id);
+          const newIds = mentionedIds.filter(id => !usedIngIds.has(id));
+          const prevIds = mentionedIds.filter(id => usedIngIds.has(id));
+
+          // Pure prep step (no ingredients mentioned + prep verb)
+          if (mentionedIds.length === 0 && PREP_VERBS.test(cleanLine)) {
+            prepRows.push({ id: uid(), text: cleanLine.replace(/^prep:\s*/i, '') });
+            continue;
           }
 
-          const isCombine = /\b(combine|fold|beat in|stir in|add|mix into|pour over|into the)\b/i.test(cleanLine);
-          const isFinal = i === lines.length - 1 || /\b(bake|freeze|chill|serve|roast|fill)\b/i.test(cleanLine);
-          const mergeMode = isFinal && matchedIds.length === 0
-            ? 'combine-all'
-            : (isCombine && steps.length > 0 ? 'combine-prev' : 'separate');
+          // Check if step has new ingredients AND explicitly merges them with previous ("... and add to the mixing bowl with ...")
+          const splitMerge = cleanLine.match(/^(.+?)\s+and\s+(add\s+to|fold\s+into|stir\s+into|mix\s+into|combine\s+with|transfer\s+to\s+.*with)(.+)$/i);
+          if (newIds.length > 0 && (prevIds.length > 0 || steps.length > 0) && splitMerge) {
+            newIds.forEach(id => usedIngIds.add(id));
+            steps.push({
+              id: uid(),
+              action: splitMerge[1].trim(),
+              ingredientIds: newIds,
+              mergeMode: 'separate',
+              optional
+            });
+            steps.push({
+              id: uid(),
+              action: capitalize((splitMerge[2] + splitMerge[3]).trim()),
+              ingredientIds: [],
+              mergeMode: 'combine-prev',
+              optional
+            });
+            continue;
+          }
+
+          newIds.forEach(id => usedIngIds.add(id));
+
+          const isCombineVerb = /\b(combine|fold|beat in|stir in|add|mix into|pour over|into the|to the mixing bowl|with the)\b/i.test(cleanLine);
+          const isAllStep = /\b(entire mixture|all|bake|freeze|chill|serve|roast|airtight container)\b/i.test(cleanLine) && newIds.length === 0;
+
+          let mergeMode = 'separate';
+          let stepIngIds = newIds;
+
+          if (isAllStep && steps.length > 0) {
+            mergeMode = 'combine-all';
+            stepIngIds = [];
+          } else if (newIds.length === 0 && prevIds.length > 0) {
+            // Continuing work on already-introduced ingredient(s), e.g. "Break the cooled dried kombu..."
+            mergeMode = 'separate';
+            stepIngIds = prevIds;
+          } else if ((isCombineVerb || prevIds.length > 0) && steps.length > 0) {
+            mergeMode = 'combine-prev';
+            stepIngIds = newIds;
+          } else if (newIds.length === 0 && steps.length > 0) {
+            mergeMode = 'combine-all';
+            stepIngIds = [];
+          }
 
           steps.push({
             id: uid(),
-            action: cleanLine.replace(/\.$/, ''),
-            ingredientIds: matchedIds,
+            action: cleanLine,
+            ingredientIds: stepIngIds,
             mergeMode,
             optional
           });
@@ -866,7 +931,6 @@ Steps:
           const optional = /^\(?\s*optional\s*\)?:?\s*/i.test(line);
           line = line.replace(/^\(?\s*optional\s*\)?:?\s*/i, '').replace(/\.$/, '').trim();
 
-          // Handle compound "Whip 300 ml ... to soft peaks and fold into ..."
           const compoundMatch = line.match(/^(.+?)\s+and\s+(fold\s+into|stir\s+into|mix\s+into|add\s+to|pour\s+over|combine\s+with)(.+)$/i);
           if (compoundMatch && /\d/.test(compoundMatch[1])) {
             const firstPart = compoundMatch[1].trim();
@@ -889,7 +953,6 @@ Steps:
             continue;
           }
 
-          // Handle parenthetical sub-step with action/ingredients e.g. "Fold in 3 sheets gelatin (soaked 5 min in cold water, squeezed, and melted in 2 tbsp warm cream)"
           const parenMatch = line.match(/^(.+?)\s*\(([^)]{12,})\)\s*$/);
           if (parenMatch && /\b(soak|melt|whisk|beat|dissolve|heat|warm|toast|chop|boil|steep)\b/i.test(parenMatch[2])) {
             const outer = parenMatch[1].trim();
@@ -898,7 +961,6 @@ Steps:
             const outerParsed = extractInlineStep(outer, optional, ingredients);
             const innerParsed = extractInlineStep(inner, optional, ingredients);
 
-            // Sub-step first (blooming/melting gelatin + warm cream)
             const subIngIds = [...outerParsed.ingredientIds, ...innerParsed.ingredientIds];
             steps.push({
               id: uid(),
@@ -907,7 +969,6 @@ Steps:
               mergeMode: 'separate',
               optional
             });
-            // Then the outer merge step ("Fold in")
             steps.push({
               id: uid(),
               action: outerParsed.action || 'Fold in',
@@ -918,7 +979,6 @@ Steps:
             continue;
           }
 
-          // Standard inline step
           const parsed = extractInlineStep(line, optional, ingredients);
           const isFinal = idx === lines.length - 1 && parsed.ingredientIds.length === 0;
           const isCombine = /\b(fold in|stir in|beat in|add|combine|mix in)\b/i.test(line) && steps.length > 0;
@@ -936,14 +996,13 @@ Steps:
         }
       }
 
-      // Ensure last step spans everything if there are steps
       if (steps.length > 1 && steps[steps.length - 1].mergeMode === 'separate' && steps[steps.length - 1].ingredientIds.length === 0) {
         steps[steps.length - 1].mergeMode = 'combine-all';
       }
 
       return {
         id: uid(),
-        title: titleHint || 'Untitled Recipe',
+        title: detectedTitle || 'Untitled Recipe',
         subtitle: subtitleHint || '',
         prepRows,
         ingredients,
@@ -952,7 +1011,6 @@ Steps:
     }
 
     function extractInlineStep(sentence, optional, ingredientsList) {
-      // Match leading verb(s) before first quantity: e.g. "Beat 500 g ... until smooth"
       const verbMatch = sentence.match(/^([A-Za-z\s]+?)\s+(?=(?:the\s+)?(?:seeds\s+of\s+|zest\s+and\s+juice\s+of\s+)?\d)/i);
       if (!verbMatch) {
         return { action: capitalize(sentence), ingredientIds: [] };
@@ -961,7 +1019,6 @@ Steps:
       const verb = verbMatch[1].trim();
       let rest = sentence.slice(verbMatch[0].length).trim();
 
-      // Check for trailing modifier like "until smooth", "to soft peaks", "for 5 min"
       let trailing = '';
       const trailMatch = rest.match(/\s+(until\s+.+|to\s+soft\s+peaks.*|to\s+stiff\s+peaks.*|for\s+\d+.+|together.*)$/i);
       if (trailMatch) {
@@ -969,9 +1026,7 @@ Steps:
         rest = rest.slice(0, trailMatch.index).trim();
       }
 
-      // Also avoid treating "in 2 tbsp warm cream" as just a verb if sentence starts with "soaked ... and melted in 2 tbsp warm cream"
       if (/\b(in|with)\s*$/i.test(verb) && !/^(fold in|beat in|stir in|mix in|whisk in)/i.test(verb)) {
-        // Extract just the ingredient after the preposition
         const ing = parseIngredientFragment(rest);
         const ids = [];
         if (ing && ing.amount !== null) {
@@ -981,7 +1036,6 @@ Steps:
         return { action: capitalize(sentence), ingredientIds: ids };
       }
 
-      // If sentence has "in 2 tbsp warm cream" at the end (e.g. "soaked 5 min in cold water, squeezed, and melted in 2 tbsp warm cream")
       const embeddedIn = sentence.match(/\bin\s+(\d+(?:[.,]\d+)?\s+(?:tbsp|tsp|el|tl|ml|g|cups?|cup)\s+[a-z\s]+)$/i);
       if (embeddedIn && !/^(beat|whip|fold|stir|mix|whisk|cream|combine|mash)/i.test(verb)) {
         const ing = parseIngredientFragment(embeddedIn[1]);
@@ -993,7 +1047,6 @@ Steps:
         return { action: capitalize(sentence), ingredientIds: ids };
       }
 
-      // Skip "Fill all 24 half-sphere cavities..." where 24 is moulds, not an ingredient
       if (/^(fill|bake|freeze|chill|roast|cook|simmer|preheat|grease|line|divide|pour|transfer)/i.test(verb)) {
         return { action: capitalize(sentence), ingredientIds: [] };
       }
@@ -1025,12 +1078,9 @@ Steps:
       const orderedIngIds = [];
       const seenIng = new Set();
 
-      // Track active groups: each group = { ingIds: [], branchIndex: number }
       let activeGroups = [];
       let nextBranch = 0;
-
-      // Step 1: Determine row order by first use in step order
-      const stepSpans = []; // temporary { step, ingIds, branchIndex, isMerged }
+      const stepSpans = [];
 
       for (const step of recipe.steps) {
         const newIds = step.ingredientIds.filter(id => ingMap.has(id) && !seenIng.has(id));
@@ -1041,7 +1091,6 @@ Steps:
 
         if (step.mergeMode === 'combine-all') {
           const allSoFar = [...orderedIngIds];
-          // Also include any ingredients not yet assigned to any step
           for (const ing of recipe.ingredients) {
             if (!seenIng.has(ing.id)) {
               seenIng.add(ing.id);
@@ -1052,30 +1101,32 @@ Steps:
           activeGroups = allSoFar.length ? [{ ingIds: [...allSoFar], branchIndex: -1 }] : [];
           stepSpans.push({ step, ingIds: [...allSoFar], branchIndex: -1, isMerged: true });
         } else if (step.mergeMode === 'combine-prev') {
-          // Merge all currently active groups + newIds into one combined group
           const merged = [];
           for (const g of activeGroups) merged.push(...g.ingIds);
           for (const id of newIds) {
             if (!merged.includes(id)) merged.push(id);
           }
-          // Also include any existing ingredients explicitly listed on this step
           for (const id of step.ingredientIds) {
             if (ingMap.has(id) && !merged.includes(id)) merged.push(id);
           }
           activeGroups = merged.length ? [{ ingIds: merged, branchIndex: -1 }] : [];
           stepSpans.push({ step, ingIds: merged, branchIndex: -1, isMerged: true });
         } else {
-          // Separate parallel branch
           const ownIds = step.ingredientIds.filter(id => ingMap.has(id));
-          const branchIndex = nextBranch++;
-          if (ownIds.length) {
-            activeGroups.push({ ingIds: ownIds, branchIndex });
+          // Check if ownIds already belong to an existing active group (e.g. second step on dried kombu)
+          const existingGroup = activeGroups.find(g => ownIds.length > 0 && ownIds.every(id => g.ingIds.includes(id)));
+          if (existingGroup) {
+            stepSpans.push({ step, ingIds: ownIds, branchIndex: existingGroup.branchIndex, isMerged: false });
+          } else {
+            const branchIndex = nextBranch++;
+            if (ownIds.length) {
+              activeGroups.push({ ingIds: ownIds, branchIndex });
+            }
+            stepSpans.push({ step, ingIds: ownIds, branchIndex, isMerged: false });
           }
-          stepSpans.push({ step, ingIds: ownIds, branchIndex, isMerged: false });
         }
       }
 
-      // Append any unassigned ingredients at the bottom
       for (const ing of recipe.ingredients) {
         if (!seenIng.has(ing.id)) {
           seenIng.add(ing.id);
@@ -1086,7 +1137,6 @@ Steps:
       const orderedIngredients = orderedIngIds.map(id => ingMap.get(id)).filter(Boolean);
       const rowIndexOf = new Map(orderedIngredients.map((ing, idx) => [ing.id, idx]));
 
-      // Compute contiguous [startRow, endRow] for each step column
       const columns = stepSpans.map(s => {
         const rows = s.ingIds.map(id => rowIndexOf.get(id)).filter(r => r !== undefined);
         if (!rows.length) {
@@ -1147,7 +1197,6 @@ Steps:
       const table = document.createElement('table');
       table.className = `cfe-table theme-${state.theme}`;
 
-      // Prep rows at top
       for (const prep of r.prepRows) {
         const tr = document.createElement('tr');
         tr.className = 'prep-row';
@@ -1158,13 +1207,11 @@ Steps:
         table.appendChild(tr);
       }
 
-      // Main ingredient/step grid
       const numRows = orderedIngredients.length;
       for (let row = 0; row < numRows; row++) {
         const tr = document.createElement('tr');
         const ing = orderedIngredients[row];
 
-        // Ingredient cell
         const ingTd = document.createElement('td');
         ingTd.className = 'ing-cell';
         const scaledAmt = formatScaledAmount(ing.amount, state.scale, ing.amountText);
@@ -1174,12 +1221,11 @@ Steps:
           : escapeHtml(ing.name);
         tr.appendChild(ingTd);
 
-        // Step columns
         for (let c = 0; c < columns.length; c++) {
           const col = columns[c];
           if (row === col.startRow) {
             const td = document.createElement('td');
-            const branchClass = col.isMerged ? 'branch-merged' : `branch-${col.branchIndex % 5}`;
+            const branchClass = col.isMerged ? 'branch-merged' : `branch-${Math.max(0, col.branchIndex) % 5}`;
             td.className = `step-cell ${branchClass}${col.step.optional ? ' optional-step' : ''}`;
             if (col.rowSpan > 1) td.rowSpan = col.rowSpan;
             td.innerHTML = (col.step.optional ? '<span class="opt-tag">Optional</span>' : '') + escapeHtml(col.step.action);
@@ -1237,7 +1283,6 @@ Steps:
           renderAll();
         });
 
-        // Left controls (drag + up/down)
         const handle = document.createElement('div');
         handle.className = 'drag-handle';
         handle.innerHTML = `<span title="Drag to reorder">⋮⋮</span>`;
@@ -1267,7 +1312,6 @@ Steps:
         orderBtns.append(upBtn, downBtn);
         handle.appendChild(orderBtns);
 
-        // Body
         const body = document.createElement('div');
         body.className = 'step-body';
 
@@ -1332,7 +1376,6 @@ Steps:
 
         topRow.append(numBadge, actionInput, modeSel, optLabel, toPrepBtn, delBtn);
 
-        // Ingredient chips
         const chipRow = document.createElement('div');
         chipRow.className = 'chip-row';
 
@@ -1354,7 +1397,6 @@ Steps:
           chipRow.appendChild(chip);
         });
 
-        // Add ingredient dropdown
         const addSel = document.createElement('select');
         addSel.style.cssText = 'font-size:0.78rem;padding:3px 6px;';
         addSel.innerHTML = '<option value="">+ Assign ingredient…</option>';
@@ -1496,7 +1538,6 @@ Steps:
 
       let y = margin;
 
-      // Title & Subtitle
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(16);
       doc.setTextColor(17, 24, 39);
@@ -1511,8 +1552,8 @@ Steps:
         doc.text(subText, pageW - margin, y + 5, { align: 'right' });
       }
       y += 10;
+      const tableTopY = y;
 
-      // Column widths
       const numStepCols = Math.max(1, columns.length);
       const ingColW = Math.min(usableW * 0.30, isLandscape ? 72 : 56);
       const stepColW = (usableW - ingColW) / numStepCols;
@@ -1527,7 +1568,6 @@ Steps:
         [255, 241, 242]
       ];
 
-      // Draw Prep Rows
       doc.setFontSize(fontSize);
       for (const prep of r.prepRows) {
         const textLines = doc.splitTextToSize(`PREP: ${prep.text}`, usableW - 6);
@@ -1543,7 +1583,6 @@ Steps:
         y += h;
       }
 
-      // Calculate ingredient row heights
       const numRows = orderedIngredients.length;
       const rowHeights = orderedIngredients.map(ing => {
         const scaledAmt = formatScaledAmount(ing.amount, state.scale, ing.amountText);
@@ -1552,7 +1591,6 @@ Steps:
         return Math.max(9.5, lines.length * lineH + 4.5);
       });
 
-      // Scale down row heights if table would exceed single A4 page
       const totalGridH = rowHeights.reduce((a, b) => a + b, 0);
       const availH = pageH - y - margin - 6;
       const hScale = totalGridH > availH && availH > 40 ? availH / totalGridH : 1;
@@ -1566,7 +1604,6 @@ Steps:
       }
       const gridBottomY = curY;
 
-      // Draw Ingredient cells
       doc.setDrawColor(75, 85, 99);
       doc.setLineWidth(0.3);
       for (let i = 0; i < numRows; i++) {
@@ -1589,12 +1626,10 @@ Steps:
         doc.text(lines, margin + 2.5, startTextY);
       }
 
-      // Draw Step columns
       for (let c = 0; c < columns.length; c++) {
         const col = columns[c];
         const cx = margin + ingColW + c * stepColW;
 
-        // Draw empty cells above and below
         doc.setDrawColor(209, 213, 219);
         doc.setLineWidth(0.2);
         for (let rIdx = 0; rIdx < numRows; rIdx++) {
@@ -1604,7 +1639,6 @@ Steps:
           }
         }
 
-        // Draw merged step cell
         if (numRows > 0) {
           const sy = rowY[col.startRow];
           const sh = scaledHeights
@@ -1612,7 +1646,7 @@ Steps:
             .reduce((a, b) => a + b, 0);
 
           if (state.theme === 'color') {
-            const rgb = col.isMerged ? [241, 245, 249] : colorPalette[col.branchIndex % colorPalette.length];
+            const rgb = col.isMerged ? [241, 245, 249] : colorPalette[Math.max(0, col.branchIndex) % colorPalette.length];
             doc.setFillColor(rgb[0], rgb[1], rgb[2]);
           } else {
             doc.setFillColor(250, 250, 250);
@@ -1637,16 +1671,9 @@ Steps:
         }
       }
 
-      // Outer bold border around whole table
       doc.setDrawColor(17, 24, 39);
       doc.setLineWidth(0.6);
-      doc.rect(margin, y - r.prepRows.reduce((acc, p) => {
-        const lines = doc.splitTextToSize(`PREP: ${p.text}`, usableW - 6);
-        return acc + Math.max(8, lines.length * lineH + 4);
-      }, 0), usableW, gridBottomY - (y - r.prepRows.reduce((acc, p) => {
-        const lines = doc.splitTextToSize(`PREP: ${p.text}`, usableW - 6);
-        return acc + Math.max(8, lines.length * lineH + 4);
-      }, 0)), 'S');
+      doc.rect(margin, tableTopY, usableW, gridBottomY - tableTopY, 'S');
 
       const safeName = (r.title || 'recipe').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
       doc.save(`${safeName || 'recipe'}-a4-${state.orientation}.pdf`);
@@ -1721,7 +1748,6 @@ Steps:
       document.getElementById('toggleInputBtn').textContent = hidden ? 'Show input' : 'Hide input';
     };
 
-    // Scale buttons
     document.getElementById('scaleButtons').addEventListener('click', e => {
       if (e.target.tagName !== 'BUTTON') return;
       const s = parseFloat(e.target.dataset.scale);
@@ -1739,7 +1765,6 @@ Steps:
       }
     };
 
-    // Theme toggle
     document.getElementById('themeButtons').addEventListener('click', e => {
       if (e.target.tagName !== 'BUTTON') return;
       state.theme = e.target.dataset.theme;
@@ -1747,7 +1772,6 @@ Steps:
       renderTable();
     });
 
-    // Orientation toggle
     document.getElementById('orientButtons').addEventListener('click', e => {
       if (e.target.tagName !== 'BUTTON') return;
       state.orientation = e.target.dataset.orient;
@@ -1756,7 +1780,6 @@ Steps:
 
     document.getElementById('downloadPdfBtn').onclick = downloadA4Pdf;
 
-    // Editor tabs
     document.querySelector('.editor-tabs').addEventListener('click', e => {
       const btn = e.target.closest('button[data-tab]');
       if (!btn) return;
@@ -1788,7 +1811,6 @@ Steps:
       renderAll();
     };
 
-    // Save / Load / Export / Import
     document.getElementById('saveRecipeBtn').onclick = () => {
       const list = getSavedRecipes();
       const copy = JSON.parse(JSON.stringify(state.recipe));
@@ -1855,7 +1877,6 @@ Steps:
       e.target.value = '';
     };
 
-    // Init
     refreshSavedSelect();
     loadExample('cheesecake');
   </script>
