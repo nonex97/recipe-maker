@@ -614,7 +614,7 @@
 
       <div id="tab-steps">
         <p style="margin:0 0 10px; font-size:0.83rem; color:var(--muted);">
-          Drag steps or use ▲ / ▼ to reorder. The table above updates immediately—ingredients automatically reorder by first use.
+          Drag steps or use ▲ / ▼ to reorder. "Combine with previous" stops at the nearest separate branch by default—use the branch depth dropdown to reach further up.
         </p>
         <div class="step-list" id="stepList"></div>
       </div>
@@ -989,6 +989,7 @@ Steps:
               action: splitMerge[1].trim(),
               ingredientIds: newIds,
               mergeMode: 'separate',
+              mergeDepth: 1,
               optional
             });
             steps.push({
@@ -996,6 +997,7 @@ Steps:
               action: capitalize((splitMerge[2] + splitMerge[3]).trim()),
               ingredientIds: [],
               mergeMode: 'combine-prev',
+              mergeDepth: 2,
               optional
             });
             continue;
@@ -1008,6 +1010,7 @@ Steps:
 
           let mergeMode = 'separate';
           let stepIngIds = newIds;
+          let mergeDepth = 1;
 
           if (isAllStep && steps.length > 0) {
             mergeMode = 'combine-all';
@@ -1018,6 +1021,7 @@ Steps:
           } else if ((isCombineVerb || prevIds.length > 0) && steps.length > 0) {
             mergeMode = 'combine-prev';
             stepIngIds = newIds;
+            mergeDepth = newIds.length > 0 ? 1 : 2;
           } else if (newIds.length === 0 && steps.length > 0) {
             mergeMode = 'combine-all';
             stepIngIds = [];
@@ -1028,6 +1032,7 @@ Steps:
             action: cleanLine,
             ingredientIds: stepIngIds,
             mergeMode,
+            mergeDepth,
             optional
           });
         }
@@ -1054,6 +1059,7 @@ Steps:
               action: parsedFirst.action,
               ingredientIds: parsedFirst.ingredientIds,
               mergeMode: 'separate',
+              mergeDepth: 1,
               optional
             });
             steps.push({
@@ -1061,6 +1067,7 @@ Steps:
               action: capitalize(secondAction),
               ingredientIds: [],
               mergeMode: 'combine-prev',
+              mergeDepth: 2,
               optional
             });
             continue;
@@ -1080,6 +1087,7 @@ Steps:
               action: capitalize(inner),
               ingredientIds: subIngIds,
               mergeMode: 'separate',
+              mergeDepth: 1,
               optional
             });
             steps.push({
@@ -1087,6 +1095,7 @@ Steps:
               action: outerParsed.action || 'Fold in',
               ingredientIds: [],
               mergeMode: steps.length > 0 ? 'combine-prev' : 'separate',
+              mergeDepth: 2,
               optional
             });
             continue;
@@ -1104,6 +1113,7 @@ Steps:
             action: parsed.action,
             ingredientIds: parsed.ingredientIds,
             mergeMode,
+            mergeDepth: parsed.ingredientIds.length > 0 ? 1 : 2,
             optional
           });
         }
@@ -1184,13 +1194,14 @@ Steps:
     }
 
     // =========================================================================
-    // COOKING FOR ENGINEERS LAYOUT ENGINE
+    // COOKING FOR ENGINEERS LAYOUT ENGINE (BRANCH-AWARE STACK)
     // =========================================================================
     function computeTableLayout(recipe) {
       const ingMap = new Map(recipe.ingredients.map(i => [i.id, i]));
       const orderedIngIds = [];
       const seenIng = new Set();
 
+      // Stack of active branches; each branch = { ingIds: [], branchIndex: number }
       let activeGroups = [];
       let nextBranch = 0;
       const stepSpans = [];
@@ -1214,16 +1225,25 @@ Steps:
           activeGroups = allSoFar.length ? [{ ingIds: [...allSoFar], branchIndex: -1 }] : [];
           stepSpans.push({ step, ingIds: [...allSoFar], branchIndex: -1, isMerged: true });
         } else if (step.mergeMode === 'combine-prev') {
+          // Only pop the last `depth` branches (default 1 when adding new ingredients, 2 when merging existing branches)
+          const defaultDepth = newIds.length > 0 ? 1 : 2;
+          const depth = Math.max(1, step.mergeDepth || defaultDepth);
+          const takeCount = Math.min(depth, activeGroups.length);
+          const toMerge = takeCount > 0 ? activeGroups.splice(activeGroups.length - takeCount, takeCount) : [];
+
           const merged = [];
-          for (const g of activeGroups) merged.push(...g.ingIds);
+          for (const g of toMerge) merged.push(...g.ingIds);
           for (const id of newIds) {
             if (!merged.includes(id)) merged.push(id);
           }
           for (const id of step.ingredientIds) {
             if (ingMap.has(id) && !merged.includes(id)) merged.push(id);
           }
-          activeGroups = merged.length ? [{ ingIds: merged, branchIndex: -1 }] : [];
-          stepSpans.push({ step, ingIds: merged, branchIndex: -1, isMerged: true });
+          const branchIndex = toMerge.length === 1 ? toMerge[0].branchIndex : -1;
+          if (merged.length) {
+            activeGroups.push({ ingIds: merged, branchIndex });
+          }
+          stepSpans.push({ step, ingIds: merged, branchIndex, isMerged: toMerge.length > 1 || branchIndex === -1 });
         } else {
           const ownIds = step.ingredientIds.filter(id => ingMap.has(id));
           const existingGroup = activeGroups.find(g => ownIds.length > 0 && ownIds.every(id => g.ingIds.includes(id)));
@@ -1481,6 +1501,26 @@ Steps:
         modeSel.value = step.mergeMode;
         modeSel.onchange = e => {
           step.mergeMode = e.target.value;
+          if (step.mergeMode === 'combine-prev' && !step.mergeDepth) {
+            step.mergeDepth = step.ingredientIds.length > 0 ? 1 : 2;
+          }
+          renderAll();
+        };
+
+        const depthSel = document.createElement('select');
+        depthSel.title = 'How many previous branches to combine';
+        depthSel.style.cssText = 'font-size:0.8rem;';
+        depthSel.innerHTML = `
+          <option value="1">1 branch up</option>
+          <option value="2">2 branches up</option>
+          <option value="3">3 branches up</option>
+          <option value="4">4 branches up</option>
+        `;
+        const curDepth = step.mergeDepth || (step.ingredientIds.length > 0 ? 1 : 2);
+        depthSel.value = String(Math.min(4, Math.max(1, curDepth)));
+        depthSel.classList.toggle('hidden', step.mergeMode !== 'combine-prev');
+        depthSel.onchange = e => {
+          step.mergeDepth = parseInt(e.target.value, 10);
           renderTable();
         };
 
@@ -1514,7 +1554,7 @@ Steps:
           renderAll();
         };
 
-        topRow.append(numBadge, actionInput, modeSel, optLabel, toPrepBtn, delBtn);
+        topRow.append(numBadge, actionInput, modeSel, depthSel, optLabel, toPrepBtn, delBtn);
 
         const chipRow = document.createElement('div');
         chipRow.className = 'chip-row';
@@ -1708,7 +1748,6 @@ Steps:
         [255, 241, 242]
       ];
 
-      // Draw Prep Rows
       const prepFontSize = 9;
       const prepLineH = prepFontSize * 0.43;
       doc.setFontSize(prepFontSize);
@@ -1729,13 +1768,11 @@ Steps:
       const numRows = orderedIngredients.length;
       const availH = pageH - y - margin - 2;
 
-      // Measure layout at candidate font sizes until it fits cleanly on 1 A4 page with zero overflow
       function measureGrid(fs) {
         const lh = fs * 0.44;
         doc.setFontSize(fs);
         const boxPad = state.miseCheckboxes ? 5.5 : 0;
 
-        // 1. Base heights from ingredients
         const heights = orderedIngredients.map(ing => {
           const scaledAmt = formatScaledAmount(ing.amount, state.scale, ing.amountText);
           const full = [scaledAmt, ing.unit, ing.name].filter(Boolean).join(' ');
@@ -1743,7 +1780,6 @@ Steps:
           return Math.max(8.5, lines.length * lh + 4);
         });
 
-        // 2. Expand spanned rows if any step cell's wrapped text needs more height
         const stepLinesList = columns.map(col => {
           const label = col.step.optional ? `(Optional) ${col.step.action}` : col.step.action;
           return doc.splitTextToSize(label, stepColW - 4.5);
@@ -1773,7 +1809,6 @@ Steps:
         layout = measureGrid(fs);
       }
 
-      // If still slightly taller than page, scale heights proportionally
       const hScale = layout.totalH > availH && availH > 30 ? availH / layout.totalH : 1;
       const finalHeights = layout.heights.map(h => h * hScale);
       const finalFs = layout.fs * (hScale < 1 ? Math.max(0.75, hScale) : 1);
@@ -1787,7 +1822,6 @@ Steps:
       }
       const gridBottomY = curY;
 
-      // Draw Ingredient cells
       doc.setDrawColor(75, 85, 99);
       doc.setLineWidth(0.3);
       const boxPad = state.miseCheckboxes ? 5.5 : 0;
@@ -1818,7 +1852,6 @@ Steps:
         doc.text(lines, margin + 2.5 + boxPad, startTextY);
       }
 
-      // Draw Step columns
       for (let c = 0; c < columns.length; c++) {
         const col = columns[c];
         const cx = margin + ingColW + c * stepColW;
@@ -2052,6 +2085,7 @@ Steps:
         action: 'New step',
         ingredientIds: [],
         mergeMode: 'combine-prev',
+        mergeDepth: 1,
         optional: false
       });
       renderAll();
