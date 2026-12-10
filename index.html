@@ -167,7 +167,7 @@
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 10px;
       padding-bottom: 14px;
       border-bottom: 1px solid #e5e7eb;
       margin-bottom: 16px;
@@ -181,7 +181,7 @@
     }
 
     .toolbar-label {
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       font-weight: 600;
       color: var(--muted);
       text-transform: uppercase;
@@ -199,16 +199,29 @@
       border: none;
       border-right: 1px solid var(--border);
       border-radius: 0;
-      padding: 6px 10px;
+      padding: 6px 9px;
       background: #fff;
       cursor: pointer;
-      font-size: 0.82rem;
+      font-size: 0.8rem;
       font-weight: 500;
     }
     .segmented button:last-child { border-right: none; }
     .segmented button.active {
       background: #111827;
       color: #fff;
+    }
+
+    .check-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.82rem;
+      padding: 5px 9px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #fff;
+      cursor: pointer;
+      user-select: none;
     }
 
     /* Recipe Table (Cooking for Engineers Style) */
@@ -268,14 +281,28 @@
     }
 
     table.cfe-table td.ing-cell {
-      width: 240px;
-      min-width: 190px;
+      width: 250px;
+      min-width: 195px;
       background: #fff;
       text-align: left;
     }
     .ing-amt {
       font-weight: 700;
       margin-right: 4px;
+    }
+    .mise-box {
+      display: inline-block;
+      width: 13px;
+      height: 13px;
+      border: 1.5px solid #374151;
+      border-radius: 2px;
+      margin-right: 7px;
+      vertical-align: -2px;
+      cursor: pointer;
+    }
+    .mise-box.checked {
+      background: #111827;
+      box-shadow: inset 0 0 0 2px #fff;
     }
 
     table.cfe-table td.step-cell {
@@ -494,6 +521,7 @@
       </select>
       <button class="btn btn-sm" id="saveRecipeBtn">Save</button>
       <button class="btn btn-sm btn-danger hidden" id="deleteSavedBtn">Delete</button>
+      <button class="btn btn-sm" id="shareLinkBtn">Share Link</button>
       <button class="btn btn-sm" id="exportJsonBtn">Export JSON</button>
       <button class="btn btn-sm" id="importJsonBtn">Import JSON</button>
       <input type="file" id="importFileInput" accept=".json" class="hidden" />
@@ -532,17 +560,25 @@
             <button data-scale="2">2×</button>
             <button data-scale="3">3×</button>
           </div>
-          <input type="number" id="customScaleInput" value="1" min="0.1" max="20" step="0.1" style="width:66px;" title="Custom multiplier" />
+          <input type="number" id="customScaleInput" value="1" min="0.1" max="20" step="0.1" style="width:62px;" title="Custom multiplier" />
+
+          <span class="toolbar-label" id="targetWeightLabel" style="margin-left:6px;">Target g</span>
+          <input type="number" id="targetWeightInput" min="1" step="1" style="width:76px;" title="Scale recipe to target total weight in grams" placeholder="g" />
         </div>
 
         <div class="toolbar-group">
-          <span class="toolbar-label">Style</span>
+          <button class="btn btn-sm" id="convertMetricBtn" title="Convert cups, oz, lb, tbsp, tsp, and °F to metric">US → Metric</button>
+
+          <label class="check-toggle" title="Show mise en place checkboxes next to ingredients">
+            <input type="checkbox" id="miseToggle" />
+            Mise checkboxes
+          </label>
+
           <div class="segmented" id="themeButtons">
             <button data-theme="bw" class="active">B&amp;W</button>
             <button data-theme="color">Color</button>
           </div>
 
-          <span class="toolbar-label" style="margin-left:8px;">A4 PDF</span>
           <div class="segmented" id="orientButtons">
             <button data-orient="landscape" class="active">Landscape</button>
             <button data-orient="portrait">Portrait</button>
@@ -620,16 +656,16 @@ Fill all 24 half-sphere cavities (5 cm moulds), level flat, and freeze solid for
       banana: {
         title: 'Banana Bread',
         subtitle: '1 h 15 min · Makes one 9×5 loaf',
-        raw: `Preheat oven to 350°F / 175°C.
+        raw: `Preheat oven to 350°F.
 Grease a 9×5 inch loaf pan.
 
 Ingredients:
-115 g butter, softened
-200 g sugar
+1/2 cup butter, softened
+1 cup sugar
 2 eggs
 3 ripe bananas
 1 tsp vanilla extract
-250 g flour
+2 cups flour
 1 tsp baking soda
 1/2 tsp salt
 
@@ -640,7 +676,7 @@ Steps:
 4. Combine banana mixture with butter mixture.
 5. Whisk flour, baking soda, and salt together.
 6. Fold dry ingredients into wet mixture.
-7. Bake at 350°F / 175°C for 60 min.`
+7. Bake at 350°F for 60 min.`
       }
     };
 
@@ -656,6 +692,8 @@ Steps:
       scale: 1,
       theme: 'bw',
       orientation: 'landscape',
+      miseCheckboxes: false,
+      checkedIngs: {},
       activeTab: 'steps'
     };
 
@@ -668,11 +706,11 @@ Steps:
       el.textContent = msg;
       el.classList.add('show');
       clearTimeout(showToast._t);
-      showToast._t = setTimeout(() => el.classList.remove('show'), 2200);
+      showToast._t = setTimeout(() => el.classList.remove('show'), 2400);
     }
 
     // =========================================================================
-    // SCALING & NUMBER FORMATTING
+    // SCALING, TARGET WEIGHT & US -> METRIC CONVERSION
     // =========================================================================
     function parseAmount(str) {
       if (!str) return null;
@@ -702,6 +740,98 @@ Steps:
       return Number(val.toFixed(1)).toString();
     }
 
+    function getBaseTotalGrams(recipe) {
+      let total = 0;
+      for (const ing of recipe.ingredients) {
+        if (ing.amount == null || !Number.isFinite(ing.amount)) continue;
+        const u = (ing.unit || '').toLowerCase().replace(/\.$/, '');
+        if (u === 'g') total += ing.amount;
+        else if (u === 'kg') total += ing.amount * 1000;
+        else if (u === 'mg') total += ing.amount / 1000;
+        else if (u === 'ml') total += ing.amount;
+        else if (u === 'l') total += ing.amount * 1000;
+        else if (u === 'dl') total += ing.amount * 100;
+        else if (u === 'cl') total += ing.amount * 10;
+      }
+      return total;
+    }
+
+    function convertTempFtoC(text) {
+      return text.replace(/(\d{2,3})\s*°?\s*F\b/g, (_, fStr) => {
+        const f = parseInt(fStr, 10);
+        const c = Math.round(((f - 32) * 5 / 9) / 5) * 5;
+        return `${c}°C`;
+      });
+    }
+
+    function guessCupGrams(name) {
+      const n = (name || '').toLowerCase();
+      if (/flour|mehl|cocoa|icing sugar|powdered sugar|starch/.test(n)) return { val: 120, unit: 'g' };
+      if (/brown sugar/.test(n)) return { val: 220, unit: 'g' };
+      if (/sugar|zucker/.test(n)) return { val: 200, unit: 'g' };
+      if (/butter/.test(n)) return { val: 227, unit: 'g' };
+      if (/oil|milk|water|cream|schlagobers|broth|stock|juice|wine|vinegar/.test(n)) return { val: 240, unit: 'ml' };
+      if (/honey|syrup|molasses/.test(n)) return { val: 340, unit: 'g' };
+      if (/oats/.test(n)) return { val: 90, unit: 'g' };
+      if (/rice/.test(n)) return { val: 185, unit: 'g' };
+      if (/cheese|mascarpone|yogurt/.test(n)) return { val: 240, unit: 'g' };
+      return { val: 240, unit: 'ml' };
+    }
+
+    function convertRecipeToMetric() {
+      const r = state.recipe;
+      let changed = 0;
+
+      for (const ing of r.ingredients) {
+        if (ing.amount == null) continue;
+        const u = (ing.unit || '').toLowerCase().replace(/\.$/, '');
+        if (u === 'cup' || u === 'cups') {
+          const d = guessCupGrams(ing.name);
+          const converted = Math.round(ing.amount * d.val);
+          ing.amount = converted;
+          ing.amountText = String(converted);
+          ing.unit = d.unit;
+          changed++;
+        } else if (u === 'oz') {
+          const converted = Math.round(ing.amount * 28.35);
+          ing.amount = converted;
+          ing.amountText = String(converted);
+          ing.unit = 'g';
+          changed++;
+        } else if (u === 'lb' || u === 'lbs') {
+          const converted = Math.round(ing.amount * 453.6);
+          ing.amount = converted;
+          ing.amountText = String(converted);
+          ing.unit = 'g';
+          changed++;
+        } else if (u === 'tbsp' || u === 'tablespoon' || u === 'tablespoons') {
+          const converted = Math.round(ing.amount * 15);
+          ing.amount = converted;
+          ing.amountText = String(converted);
+          ing.unit = 'ml';
+          changed++;
+        } else if (u === 'tsp' || u === 'teaspoon' || u === 'teaspoons') {
+          const converted = Math.round(ing.amount * 5 * 10) / 10;
+          ing.amount = converted;
+          ing.amountText = String(converted);
+          ing.unit = 'ml';
+          changed++;
+        }
+      }
+
+      for (const p of r.prepRows) {
+        const next = convertTempFtoC(p.text);
+        if (next !== p.text) { p.text = next; changed++; }
+      }
+      for (const s of r.steps) {
+        const next = convertTempFtoC(s.action);
+        if (next !== s.action) { s.action = next; changed++; }
+      }
+
+      renderAll();
+      showToast(changed > 0 ? `Converted ${changed} US unit/temp item(s) to metric.` : 'No US units or °F found to convert.');
+    }
+
     // =========================================================================
     // CLIENT-SIDE RECIPE PARSER
     // =========================================================================
@@ -716,7 +846,6 @@ Steps:
     const UNIT_REGEX = new RegExp(`^(${UNITS.join('|')})\\b\\.?`, 'i');
     const PREP_VERBS = /^(preheat|heat\s+(a|the)?\s*.*(oven|pan|skillet|pot|wok|griddle|saucepan)|grease|line\s|oil\s|butter\s+the|prep:|prepare\s+(a|the)\s+(pan|tin|mould|mold|tray)|set\s+oven|bring\s+.*water\s+to\s+a\s+boil)/i;
 
-    // Generic descriptor words that should NOT match an ingredient on their own
     const GENERIC_WORDS = new Set([
       'powder', 'dried', 'fresh', 'ground', 'crushed', 'chopped', 'minced', 'sliced',
       'grated', 'melted', 'softened', 'warm', 'cold', 'hot', 'fine', 'coarse',
@@ -730,7 +859,6 @@ Steps:
     }
 
     function ingredientMatchesText(ing, lowerText) {
-      // Strip parenthetical notes like "(2 sheets)" or ", softened"
       const baseName = ing.name
         .toLowerCase()
         .replace(/\([^)]*\)/g, '')
@@ -738,20 +866,15 @@ Steps:
         .trim();
       if (!baseName) return false;
 
-      // 1. Exact phrase match (e.g., "garlic powder", "dried kombu", "msg")
       const phraseRe = new RegExp(`\\b${escapeRegex(baseName)}\\b`, 'i');
       if (phraseRe.test(lowerText)) return true;
 
-      // 2. Match without leading/trailing generic adjectives (e.g., "crushed black pepper" -> "black pepper")
       const tokens = baseName.replace(/[^a-zäöüß0-9\s]/g, '').split(/\s+/).filter(Boolean);
       const distinctive = tokens.filter(t => t.length > 2 && !GENERIC_WORDS.has(t));
 
-      // If ingredient is e.g. "garlic powder", distinctive = ["garlic"]. Require ALL distinctive words to appear as whole words.
       if (distinctive.length > 0) {
         return distinctive.every(w => new RegExp(`\\b${escapeRegex(w)}\\b`, 'i').test(lowerText));
       }
-
-      // Fallback for single-word ingredients like "salt" or "msg"
       return tokens.length > 0 && tokens.every(w => new RegExp(`\\b${escapeRegex(w)}\\b`, 'i').test(lowerText));
     }
 
@@ -759,7 +882,6 @@ Steps:
       let s = raw.trim().replace(/^and\s+/i, '').replace(/^the\s+/i, '').replace(/[.,;]+$/, '').trim();
       if (!s) return null;
 
-      // Special patterns like "seeds of 1 vanilla pod" or "zest and juice of 1 lemon"
       const ofMatch = s.match(/^(.+?\bof\s+)(\d+(?:[.,]\d+)?(?:\s+\d+\/\d+|\/\d+)?)\s+(.+)$/i);
       if (ofMatch) {
         const amt = parseAmount(ofMatch[2]);
@@ -772,7 +894,6 @@ Steps:
         };
       }
 
-      // Standard leading number: "60 g dried kombu", "1/2 tsp salt", "2 eggs"
       const lead = s.match(/^(\d+\s+\d+\/\d+|\d+\/\d+|\d+(?:[.,]\d+)?)\s*(.*)$/);
       if (lead) {
         const amountText = lead[1].trim();
@@ -828,7 +949,6 @@ Steps:
       const stepHeaderIdx = lines.findIndex(l => /^(steps|instructions|method|directions|preparation)\s*:?$/i.test(l));
 
       if (ingHeaderIdx !== -1 && stepHeaderIdx !== -1 && stepHeaderIdx > ingHeaderIdx) {
-        // Lines before Ingredients: prep rows or title
         for (let i = 0; i < ingHeaderIdx; i++) {
           if (PREP_VERBS.test(lines[i])) {
             prepRows.push({ id: uid(), text: lines[i].replace(/^prep:\s*/i, '') });
@@ -837,14 +957,12 @@ Steps:
           }
         }
 
-        // Parse ingredients (only strip bullets or "1. ", NEVER bare leading numbers!)
         for (let i = ingHeaderIdx + 1; i < stepHeaderIdx; i++) {
           const clean = lines[i].replace(/^[-*•]\s*/, '').replace(/^\d+[.)]\s+/, '');
           const ing = parseIngredientFragment(clean);
           if (ing) ingredients.push(ing);
         }
 
-        // Parse steps
         const usedIngIds = new Set();
         for (let i = stepHeaderIdx + 1; i < lines.length; i++) {
           const line = lines[i].replace(/^\d+[.)]\s*/, '').replace(/^[-*•]\s*/, '').trim();
@@ -854,18 +972,15 @@ Steps:
           const cleanLine = line.replace(/^\(?\s*optional\s*\)?:?\s*/i, '').replace(/\.$/, '').trim();
           const lower = cleanLine.toLowerCase();
 
-          // Find all ingredients mentioned in this step
           const mentionedIds = ingredients.filter(ing => ingredientMatchesText(ing, lower)).map(ing => ing.id);
           const newIds = mentionedIds.filter(id => !usedIngIds.has(id));
           const prevIds = mentionedIds.filter(id => usedIngIds.has(id));
 
-          // Pure prep step (no ingredients mentioned + prep verb)
           if (mentionedIds.length === 0 && PREP_VERBS.test(cleanLine)) {
             prepRows.push({ id: uid(), text: cleanLine.replace(/^prep:\s*/i, '') });
             continue;
           }
 
-          // Check if step has new ingredients AND explicitly merges them with previous ("... and add to the mixing bowl with ...")
           const splitMerge = cleanLine.match(/^(.+?)\s+and\s+(add\s+to|fold\s+into|stir\s+into|mix\s+into|combine\s+with|transfer\s+to\s+.*with)(.+)$/i);
           if (newIds.length > 0 && (prevIds.length > 0 || steps.length > 0) && splitMerge) {
             newIds.forEach(id => usedIngIds.add(id));
@@ -898,7 +1013,6 @@ Steps:
             mergeMode = 'combine-all';
             stepIngIds = [];
           } else if (newIds.length === 0 && prevIds.length > 0) {
-            // Continuing work on already-introduced ingredient(s), e.g. "Break the cooled dried kombu..."
             mergeMode = 'separate';
             stepIngIds = prevIds;
           } else if ((isCombineVerb || prevIds.length > 0) && steps.length > 0) {
@@ -918,7 +1032,6 @@ Steps:
           });
         }
       } else {
-        // Inline-ingredient step-by-step parser
         for (let idx = 0; idx < lines.length; idx++) {
           let line = lines[idx].replace(/^\d+[.)]\s*/, '').replace(/^[-*•]\s*/, '').trim();
           if (!line) continue;
@@ -1113,7 +1226,6 @@ Steps:
           stepSpans.push({ step, ingIds: merged, branchIndex: -1, isMerged: true });
         } else {
           const ownIds = step.ingredientIds.filter(id => ingMap.has(id));
-          // Check if ownIds already belong to an existing active group (e.g. second step on dried kombu)
           const existingGroup = activeGroups.find(g => ownIds.length > 0 && ownIds.every(id => g.ingIds.includes(id)));
           if (existingGroup) {
             stepSpans.push({ step, ingIds: ownIds, branchIndex: existingGroup.branchIndex, isMerged: false });
@@ -1170,8 +1282,24 @@ Steps:
       document.getElementById('recipeTitleInput').value = r.title;
       document.getElementById('recipeSubtitleInput').value = r.subtitle;
       document.getElementById('previewTitle').textContent = r.title || 'Untitled Recipe';
-      const scaleNote = state.scale !== 1 ? ` · Scaled ${state.scale}×` : '';
-      document.getElementById('previewSubtitle').textContent = (r.subtitle || '') + scaleNote;
+
+      const baseGrams = getBaseTotalGrams(r);
+      const targetInput = document.getElementById('targetWeightInput');
+      const targetLabel = document.getElementById('targetWeightLabel');
+      if (baseGrams > 0) {
+        targetInput.classList.remove('hidden');
+        targetLabel.classList.remove('hidden');
+        if (document.activeElement !== targetInput) {
+          targetInput.value = Math.round(baseGrams * state.scale);
+        }
+      } else {
+        targetInput.classList.add('hidden');
+        targetLabel.classList.add('hidden');
+      }
+
+      const scaleNote = state.scale !== 1 ? `Scaled ${Number(state.scale.toFixed(2))}×` : '';
+      const weightNote = baseGrams > 0 ? `${Math.round(baseGrams * state.scale)} g total` : '';
+      document.getElementById('previewSubtitle').textContent = [r.subtitle, weightNote, scaleNote].filter(Boolean).join(' · ');
 
       document.getElementById('stepCount').textContent = r.steps.length;
       document.getElementById('prepCount').textContent = r.prepRows.length;
@@ -1214,11 +1342,23 @@ Steps:
 
         const ingTd = document.createElement('td');
         ingTd.className = 'ing-cell';
+        if (state.miseCheckboxes) {
+          const box = document.createElement('span');
+          box.className = 'mise-box' + (state.checkedIngs[ing.id] ? ' checked' : '');
+          box.title = 'Tick off ingredient';
+          box.onclick = () => {
+            state.checkedIngs[ing.id] = !state.checkedIngs[ing.id];
+            box.classList.toggle('checked', !!state.checkedIngs[ing.id]);
+          };
+          ingTd.appendChild(box);
+        }
         const scaledAmt = formatScaledAmount(ing.amount, state.scale, ing.amountText);
         const amtPart = [scaledAmt, ing.unit].filter(Boolean).join(' ');
-        ingTd.innerHTML = amtPart
+        const span = document.createElement('span');
+        span.innerHTML = amtPart
           ? `<span class="ing-amt">${escapeHtml(amtPart)}</span> ${escapeHtml(ing.name)}`
           : escapeHtml(ing.name);
+        ingTd.appendChild(span);
         tr.appendChild(ingTd);
 
         for (let c = 0; c < columns.length; c++) {
@@ -1514,7 +1654,7 @@ Steps:
     }
 
     // =========================================================================
-    // VECTOR A4 PDF GENERATOR (jsPDF)
+    // VECTOR A4 PDF GENERATOR (jsPDF) — WITH STEP-AWARE ROW HEIGHTS
     // =========================================================================
     function downloadA4Pdf() {
       if (!window.jspdf || !window.jspdf.jsPDF) {
@@ -1543,8 +1683,10 @@ Steps:
       doc.setTextColor(17, 24, 39);
       doc.text(r.title || 'Untitled Recipe', margin, y + 5);
 
-      const scaleNote = state.scale !== 1 ? `Scaled ${state.scale}x` : '';
-      const subText = [r.subtitle, scaleNote].filter(Boolean).join('  |  ');
+      const baseGrams = getBaseTotalGrams(r);
+      const scaleNote = state.scale !== 1 ? `Scaled ${Number(state.scale.toFixed(2))}x` : '';
+      const weightNote = baseGrams > 0 ? `${Math.round(baseGrams * state.scale)} g total` : '';
+      const subText = [r.subtitle, weightNote, scaleNote].filter(Boolean).join('  |  ');
       if (subText) {
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(9.5);
@@ -1555,10 +1697,8 @@ Steps:
       const tableTopY = y;
 
       const numStepCols = Math.max(1, columns.length);
-      const ingColW = Math.min(usableW * 0.30, isLandscape ? 72 : 56);
+      const ingColW = Math.min(usableW * 0.28, isLandscape ? 68 : 54);
       const stepColW = (usableW - ingColW) / numStepCols;
-      const fontSize = numStepCols > 6 ? 8 : 9;
-      const lineH = fontSize * 0.42;
 
       const colorPalette = [
         [239, 246, 255],
@@ -1568,10 +1708,13 @@ Steps:
         [255, 241, 242]
       ];
 
-      doc.setFontSize(fontSize);
+      // Draw Prep Rows
+      const prepFontSize = 9;
+      const prepLineH = prepFontSize * 0.43;
+      doc.setFontSize(prepFontSize);
       for (const prep of r.prepRows) {
         const textLines = doc.splitTextToSize(`PREP: ${prep.text}`, usableW - 6);
-        const h = Math.max(8, textLines.length * lineH + 4);
+        const h = Math.max(8, textLines.length * prepLineH + 4);
         if (state.theme === 'color') doc.setFillColor(254, 243, 199);
         else doc.setFillColor(243, 244, 246);
         doc.setDrawColor(55, 65, 81);
@@ -1584,48 +1727,98 @@ Steps:
       }
 
       const numRows = orderedIngredients.length;
-      const rowHeights = orderedIngredients.map(ing => {
-        const scaledAmt = formatScaledAmount(ing.amount, state.scale, ing.amountText);
-        const full = [scaledAmt, ing.unit, ing.name].filter(Boolean).join(' ');
-        const lines = doc.splitTextToSize(full, ingColW - 5);
-        return Math.max(9.5, lines.length * lineH + 4.5);
-      });
+      const availH = pageH - y - margin - 2;
 
-      const totalGridH = rowHeights.reduce((a, b) => a + b, 0);
-      const availH = pageH - y - margin - 6;
-      const hScale = totalGridH > availH && availH > 40 ? availH / totalGridH : 1;
-      const scaledHeights = rowHeights.map(h => h * hScale);
+      // Measure layout at candidate font sizes until it fits cleanly on 1 A4 page with zero overflow
+      function measureGrid(fs) {
+        const lh = fs * 0.44;
+        doc.setFontSize(fs);
+        const boxPad = state.miseCheckboxes ? 5.5 : 0;
+
+        // 1. Base heights from ingredients
+        const heights = orderedIngredients.map(ing => {
+          const scaledAmt = formatScaledAmount(ing.amount, state.scale, ing.amountText);
+          const full = [scaledAmt, ing.unit, ing.name].filter(Boolean).join(' ');
+          const lines = doc.splitTextToSize(full, ingColW - 5 - boxPad);
+          return Math.max(8.5, lines.length * lh + 4);
+        });
+
+        // 2. Expand spanned rows if any step cell's wrapped text needs more height
+        const stepLinesList = columns.map(col => {
+          const label = col.step.optional ? `(Optional) ${col.step.action}` : col.step.action;
+          return doc.splitTextToSize(label, stepColW - 4.5);
+        });
+
+        columns.forEach((col, cIdx) => {
+          if (numRows === 0) return;
+          const needed = stepLinesList[cIdx].length * lh + 5;
+          let current = 0;
+          for (let rIdx = col.startRow; rIdx < col.startRow + col.rowSpan; rIdx++) {
+            current += heights[rIdx];
+          }
+          if (needed > current) {
+            const extraPerRow = (needed - current) / col.rowSpan;
+            for (let rIdx = col.startRow; rIdx < col.startRow + col.rowSpan; rIdx++) {
+              heights[rIdx] += extraPerRow;
+            }
+          }
+        });
+
+        const totalH = heights.reduce((a, b) => a + b, 0);
+        return { fs, lh, heights, totalH, stepLinesList };
+      }
+
+      let layout = measureGrid(numStepCols > 6 ? 8 : 9);
+      for (let fs = layout.fs - 0.5; layout.totalH > availH && fs >= 5.5; fs -= 0.5) {
+        layout = measureGrid(fs);
+      }
+
+      // If still slightly taller than page, scale heights proportionally
+      const hScale = layout.totalH > availH && availH > 30 ? availH / layout.totalH : 1;
+      const finalHeights = layout.heights.map(h => h * hScale);
+      const finalFs = layout.fs * (hScale < 1 ? Math.max(0.75, hScale) : 1);
+      const finalLh = finalFs * 0.44;
 
       const rowY = [];
       let curY = y;
       for (let i = 0; i < numRows; i++) {
         rowY.push(curY);
-        curY += scaledHeights[i];
+        curY += finalHeights[i];
       }
       const gridBottomY = curY;
 
+      // Draw Ingredient cells
       doc.setDrawColor(75, 85, 99);
       doc.setLineWidth(0.3);
+      const boxPad = state.miseCheckboxes ? 5.5 : 0;
       for (let i = 0; i < numRows; i++) {
         const ing = orderedIngredients[i];
         const ry = rowY[i];
-        const rh = scaledHeights[i];
+        const rh = finalHeights[i];
         doc.setFillColor(255, 255, 255);
         doc.rect(margin, ry, ingColW, rh, 'FD');
+
+        if (state.miseCheckboxes) {
+          const bSize = 3.2;
+          doc.setDrawColor(55, 65, 81);
+          doc.setLineWidth(0.3);
+          doc.rect(margin + 2.2, ry + (rh - bSize) / 2, bSize, bSize, 'S');
+        }
 
         const scaledAmt = formatScaledAmount(ing.amount, state.scale, ing.amountText);
         const amtPart = [scaledAmt, ing.unit].filter(Boolean).join(' ');
         const fullText = amtPart ? `${amtPart} ${ing.name}` : ing.name;
-        const lines = doc.splitTextToSize(fullText, ingColW - 5);
 
         doc.setFont('helvetica', amtPart ? 'bold' : 'normal');
-        doc.setFontSize(fontSize * Math.min(1, hScale + 0.15));
+        doc.setFontSize(finalFs);
         doc.setTextColor(17, 24, 39);
-        const textBlockH = lines.length * lineH;
-        const startTextY = ry + (rh - textBlockH) / 2 + lineH * 0.78;
-        doc.text(lines, margin + 2.5, startTextY);
+        const lines = doc.splitTextToSize(fullText, ingColW - 5 - boxPad);
+        const textBlockH = lines.length * finalLh;
+        const startTextY = ry + (rh - textBlockH) / 2 + finalLh * 0.78;
+        doc.text(lines, margin + 2.5 + boxPad, startTextY);
       }
 
+      // Draw Step columns
       for (let c = 0; c < columns.length; c++) {
         const col = columns[c];
         const cx = margin + ingColW + c * stepColW;
@@ -1635,13 +1828,13 @@ Steps:
         for (let rIdx = 0; rIdx < numRows; rIdx++) {
           if (rIdx < col.startRow || rIdx >= col.startRow + col.rowSpan) {
             doc.setFillColor(255, 255, 255);
-            doc.rect(cx, rowY[rIdx], stepColW, scaledHeights[rIdx], 'FD');
+            doc.rect(cx, rowY[rIdx], stepColW, finalHeights[rIdx], 'FD');
           }
         }
 
         if (numRows > 0) {
           const sy = rowY[col.startRow];
-          const sh = scaledHeights
+          const sh = finalHeights
             .slice(col.startRow, col.startRow + col.rowSpan)
             .reduce((a, b) => a + b, 0);
 
@@ -1662,11 +1855,11 @@ Steps:
 
           const label = col.step.optional ? `(Optional) ${col.step.action}` : col.step.action;
           doc.setFont('helvetica', col.step.optional ? 'italic' : 'normal');
-          doc.setFontSize(fontSize * Math.min(1, hScale + 0.15));
+          doc.setFontSize(finalFs);
           doc.setTextColor(17, 24, 39);
-          const wrapped = doc.splitTextToSize(label, stepColW - 4);
-          const textH = wrapped.length * lineH;
-          const ty = sy + (sh - textH) / 2 + lineH * 0.78;
+          const wrapped = doc.splitTextToSize(label, stepColW - 4.5);
+          const textH = wrapped.length * finalLh;
+          const ty = sy + (sh - textH) / 2 + finalLh * 0.78;
           doc.text(wrapped, cx + stepColW / 2, ty, { align: 'center' });
         }
       }
@@ -1681,8 +1874,34 @@ Steps:
     }
 
     // =========================================================================
-    // LOCAL STORAGE SAVE / LOAD & JSON IMPORT / EXPORT
+    // SHAREABLE URL HASH & LOCAL STORAGE
     // =========================================================================
+    function encodeRecipeToHash(recipe) {
+      const payload = JSON.stringify({
+        recipe,
+        scale: state.scale,
+        theme: state.theme,
+        miseCheckboxes: state.miseCheckboxes
+      });
+      const bytes = new TextEncoder().encode(payload);
+      let bin = '';
+      bytes.forEach(b => (bin += String.fromCharCode(b)));
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function decodeRecipeFromHash(hash) {
+      try {
+        const raw = hash.replace(/^#r=/, '');
+        const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return JSON.parse(new TextDecoder().decode(bytes));
+      } catch {
+        return null;
+      }
+    }
+
     function getSavedRecipes() {
       try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); }
       catch { return []; }
@@ -1716,6 +1935,9 @@ Steps:
       document.getElementById('recipeTitleInput').value = ex.title;
       document.getElementById('recipeSubtitleInput').value = ex.subtitle;
       document.getElementById('rawRecipeInput').value = ex.raw;
+      state.scale = 1;
+      document.getElementById('customScaleInput').value = 1;
+      document.querySelectorAll('#scaleButtons button').forEach(b => b.classList.toggle('active', b.dataset.scale === '1'));
       state.recipe = parseRecipeText(ex.raw, ex.title, ex.subtitle);
       renderAll();
     }
@@ -1728,6 +1950,9 @@ Steps:
       const title = document.getElementById('recipeTitleInput').value.trim();
       const sub = document.getElementById('recipeSubtitleInput').value.trim();
       if (!raw.trim()) { showToast('Paste a recipe first.'); return; }
+      state.scale = 1;
+      document.getElementById('customScaleInput').value = 1;
+      document.querySelectorAll('#scaleButtons button').forEach(b => b.classList.toggle('active', b.dataset.scale === '1'));
       state.recipe = parseRecipeText(raw, title, sub);
       renderAll();
       showToast('Table generated! Drag steps below to rearrange.');
@@ -1756,6 +1981,7 @@ Steps:
       document.querySelectorAll('#scaleButtons button').forEach(b => b.classList.toggle('active', b === e.target));
       renderAll();
     });
+
     document.getElementById('customScaleInput').oninput = e => {
       const s = parseFloat(e.target.value);
       if (s > 0) {
@@ -1763,6 +1989,24 @@ Steps:
         document.querySelectorAll('#scaleButtons button').forEach(b => b.classList.toggle('active', parseFloat(b.dataset.scale) === s));
         renderAll();
       }
+    };
+
+    document.getElementById('targetWeightInput').oninput = e => {
+      const target = parseFloat(e.target.value);
+      const base = getBaseTotalGrams(state.recipe);
+      if (target > 0 && base > 0) {
+        state.scale = target / base;
+        document.getElementById('customScaleInput').value = Number(state.scale.toFixed(2));
+        document.querySelectorAll('#scaleButtons button').forEach(b => b.classList.toggle('active', Math.abs(parseFloat(b.dataset.scale) - state.scale) < 0.01));
+        renderAll();
+      }
+    };
+
+    document.getElementById('convertMetricBtn').onclick = convertRecipeToMetric;
+
+    document.getElementById('miseToggle').onchange = e => {
+      state.miseCheckboxes = e.target.checked;
+      renderTable();
     };
 
     document.getElementById('themeButtons').addEventListener('click', e => {
@@ -1779,6 +2023,18 @@ Steps:
     });
 
     document.getElementById('downloadPdfBtn').onclick = downloadA4Pdf;
+
+    document.getElementById('shareLinkBtn').onclick = async () => {
+      const encoded = encodeRecipeToHash(state.recipe);
+      const url = `${location.origin}${location.pathname}#r=${encoded}`;
+      history.replaceState(null, '', `#r=${encoded}`);
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast('Shareable link copied to clipboard!');
+      } catch {
+        showToast('Link updated in address bar — copy it from there.');
+      }
+    };
 
     document.querySelector('.editor-tabs').addEventListener('click', e => {
       const btn = e.target.closest('button[data-tab]');
@@ -1877,8 +2133,26 @@ Steps:
       e.target.value = '';
     };
 
+    // Init: load from URL hash if present, else default example
     refreshSavedSelect();
-    loadExample('cheesecake');
+    if (location.hash.startsWith('#r=')) {
+      const shared = decodeRecipeFromHash(location.hash);
+      if (shared && shared.recipe) {
+        state.recipe = shared.recipe;
+        if (shared.scale) state.scale = shared.scale;
+        if (shared.theme) state.theme = shared.theme;
+        if (shared.miseCheckboxes) {
+          state.miseCheckboxes = true;
+          document.getElementById('miseToggle').checked = true;
+        }
+        renderAll();
+        showToast('Loaded shared recipe from link.');
+      } else {
+        loadExample('cheesecake');
+      }
+    } else {
+      loadExample('cheesecake');
+    }
   </script>
 </body>
 </html>
